@@ -16,6 +16,25 @@
 
 #import <ReactiveCocoa/ReactiveCocoa.h>
 
+static NSInteger powerProfileGPUMode(void)
+{
+    NSTask *task = [[NSTask alloc] init];
+    NSPipe *pipe = [NSPipe pipe];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pmset"];
+    task.arguments = @[@"-g"];
+    task.standardOutput = pipe;
+    if (![task launchAndReturnError:nil]) return -1;
+
+    NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
+    [task waitUntilExit];
+    if (task.terminationStatus != 0) return -1;
+
+    NSString *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    NSRegularExpression *pattern = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*gpuswitch[ \\t]+([012])[ \\t]*$" options:0 error:nil];
+    NSTextCheckingResult *match = [pattern firstMatchInString:output options:0 range:NSMakeRange(0, output.length)];
+    return match ? [[output substringWithRange:[match rangeAtIndex:1]] integerValue] : -1;
+}
+
 #define kShouldUseSmartMenuBarIconsKeyPath @"prefsDict.shouldUseSmartMenuBarIcons"
 
 @interface GSMenuController (Internal)
@@ -85,6 +104,13 @@
 
 - (void)updateMenu
 {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateMenu];
+        });
+        return;
+    }
+
     GSLogDebug(@"Updating status...");
 
     BOOL isUsingIntegrated = [GSMux defaultMux].isUsingIntegratedGPU;
@@ -98,9 +124,11 @@
         GSLogInfo(@"Using dynamic switching?: %d", dynamic);
         GSLogInfo(@"Using old-style switching policy?: %d", [GSMux defaultMux].isUsingOldStyleSwitchPolicy);
 
-        [integratedOnly setState:(isUsingIntegrated && !dynamic) ? NSOnState : NSOffState];
-        [discreteOnly setState:(!isUsingIntegrated && !dynamic) ? NSOnState : NSOffState];
-        [dynamicSwitching setState:dynamic ? NSOnState : NSOffState];
+        NSInteger mode = -1;
+        if (@available(macOS 15.0, *)) mode = powerProfileGPUMode();
+        [integratedOnly setState:(mode == 0 || (mode < 0 && isUsingIntegrated && !dynamic)) ? NSOnState : NSOffState];
+        [discreteOnly setState:(mode == 1 || (mode < 0 && !isUsingIntegrated && !dynamic)) ? NSOnState : NSOffState];
+        [dynamicSwitching setState:(mode == 2 || (mode < 0 && dynamic)) ? NSOnState : NSOffState];
     }
 
     [currentCard setTitle:[Str(@"Card") stringByReplacingOccurrencesOfString:@"%%" withString:gpuString]];
@@ -157,6 +185,27 @@
     if (sender == switchGPUs) {
         GSLogInfo(@"Switching GPUs...");
         [[GSMux defaultMux] setMode:GSSwitcherModeToggleGPU];
+        return;
+    }
+
+    if (@available(macOS 15.0, *)) {
+        NSInteger mode = sender == integratedOnly ? 0 : (sender == discreteOnly ? 1 : 2);
+        if (powerProfileGPUMode() == mode) return;
+
+        NSString *script = [NSString stringWithFormat:
+            @"do shell script \"case $(/usr/bin/pmset -g ps | /usr/bin/head -n 1) in "
+             "*Battery*) /usr/bin/pmset -b gpuswitch %ld ;; "
+             "*AC*) /usr/bin/pmset -c gpuswitch %ld ;; "
+             "*) exit 1 ;; esac\" with administrator privileges", (long)mode, (long)mode];
+        NSDictionary *error = nil;
+        NSAppleScript *command = [[NSAppleScript alloc] initWithSource:script];
+        if (![command executeAndReturnError:&error] && [error[NSAppleScriptErrorNumber] integerValue] != -128) {
+            NSAlert *alert = [[NSAlert alloc] init];
+            alert.messageText = @"Could not change the graphics mode";
+            alert.informativeText = error[NSAppleScriptErrorMessage] ?: @"macOS rejected the power setting.";
+            [alert runModal];
+        }
+        [self updateMenu];
         return;
     }
 

@@ -105,7 +105,7 @@ static BOOL getMuxState(io_connect_t connect, uint64_t input, uint64_t *output)
     else
         GSLogDebug(@"getMuxState returned 0x%08x.", kernResult);
     
-    return kernResult == KERN_SUCCESS;
+    return kernResult == KERN_SUCCESS && outputCount == 1;
 }
 
 static BOOL setMuxState(io_connect_t connect, muxState state, uint64_t arg)
@@ -345,6 +345,15 @@ static void dumpState(io_connect_t connect)
                 || (mode == GSSwitcherModeForceDiscrete && integrated))
                 forceSwitch(_switcherConnect);
             
+            if (mode == GSSwitcherModeForceIntegrated) {
+                uint64_t activeGPU = 0;
+                if (!getMuxState(_switcherConnect, muxGraphicsCard, &activeGPU) || activeGPU == 0) {
+                    // A failed toggle must not leave the machine locked to the discrete GPU.
+                    [self setMode:GSSwitcherModeDynamicSwitching];
+                    return NO;
+                }
+            }
+
             break;
         case GSSwitcherModeDynamicSwitching:
             // Set switch policy back, make the MBP think it's an auto switching one once again
@@ -365,10 +374,9 @@ static void dumpState(io_connect_t connect)
 
 - (BOOL)isUsingIntegratedGPU
 {
-    uint64_t output;
+    uint64_t output = 0;
     if (_switcherConnect == IO_OBJECT_NULL) return NO;
-    getMuxState(_switcherConnect, muxGraphicsCard, &output);
-    return output != 0;
+    return getMuxState(_switcherConnect, muxGraphicsCard, &output) && output != 0;
 }
 
 - (BOOL)isUsingDiscreteGPU

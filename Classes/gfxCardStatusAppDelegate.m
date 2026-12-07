@@ -47,6 +47,8 @@
             [[GSMux defaultMux] setMode:GSSwitcherModeForceIntegrated];
         } else if ([args indexOfObject:@"--dynamic"] != NSNotFound) {
             [[GSMux defaultMux] setMode:GSSwitcherModeDynamicSwitching];
+        } else if (@available(macOS 15.0, *)) {
+            // Preserve the system's power profile.
         } else if (![GSGPU isLegacyMachine]) {
             // Set the machine to dynamic switching to get it out of any kind of
             // weird state from the get go.
@@ -107,6 +109,8 @@
 
 - (void)applicationWillTerminate:(NSNotification *)aNotification
 {
+    if (@available(macOS 15.0, *)) return;
+
     // Set the machine to dynamic switching before shutdown to avoid machine restarting
     // stuck in a forced GPU mode.
     if (![GSGPU isLegacyMachine])
