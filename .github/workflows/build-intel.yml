@@ -1,0 +1,54 @@
+name: Build gfxCardStatus for Intel
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build-intel.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply integrated graphics fallback
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('Classes/GSMux.m')
+          source = path.read_text()
+          original = '            break;\n        case GSSwitcherModeDynamicSwitching:'
+          fallback = '''            if (mode == GSSwitcherModeForceIntegrated) {
+                          uint64_t activeGPU = 0;
+                          if (!getMuxState(_switcherConnect, muxGraphicsCard, &activeGPU) || activeGPU == 0) {
+                              [self setMode:GSSwitcherModeDynamicSwitching];
+                              return NO;
+                          }
+                      }
+                      break;
+                  case GSSwitcherModeDynamicSwitching:'''
+          if source.count(original) != 1:
+              raise SystemExit('Expected exactly one switch implementation')
+          path.write_text(source.replace(original, fallback, 1))
+          PY
+      - name: Build and verify Intel application
+        run: |
+          set -euo pipefail
+          xcodebuild -workspace gfxCardStatus.xcworkspace -scheme gfxCardStatus             -configuration Release -derivedDataPath build ARCHS=x86_64 \
+            MACOSX_DEPLOYMENT_TARGET=10.13 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO             ENABLE_USER_SCRIPT_SANDBOXING=NO build
+          app=build/Build/Products/Release/gfxCardStatus.app
+          test "$(lipo -archs "$app/Contents/MacOS/gfxCardStatus")" = x86_64
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+          codesign --force --sign - "$app"
+          ditto -c -k --keepParent "$app" gfxCardStatus-Intel.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gfxCardStatus-Intel
+          path: gfxCardStatus-Intel.zip
+          if-no-files-found: error
