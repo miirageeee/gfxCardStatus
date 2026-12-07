@@ -34,6 +34,19 @@ jobs:
           if source.count(original) != 1:
               raise SystemExit('Expected exactly one switch implementation')
           path.write_text(source.replace(original, fallback, 1))
+          menu = Path('Classes/GSMenuController.m')
+          source = menu.read_text()
+          method = '- (void)updateMenu\n{\n'
+          assert source.count(method) == 1
+          guard = '''    if (![NSThread isMainThread]) {
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      [self updateMenu];
+                  });
+                  return;
+              }
+
+          '''
+          menu.write_text(source.replace(method, method + guard, 1))
           PY
       - name: Build and verify Intel application
         run: |
